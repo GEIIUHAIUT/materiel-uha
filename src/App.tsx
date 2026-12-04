@@ -104,7 +104,16 @@ const authErrorMessage = (error: unknown) => {
   if (/email not confirmed/i.test(message)) return 'Cette adresse doit être confirmée dans Supabase avant la connexion.'
   if (/failed to fetch|fetch failed|network/i.test(message)) return 'Connexion au serveur Supabase impossible. Vérifie l’URL, la clé publique et ta connexion Internet.'
   if (!message || message === '{}' || message === '[object Object]') {
-    return 'Supabase a renvoyé une erreur sans détail. Vérifie l’adresse, le mot de passe et le fournisseur Email dans Supabase.'
+    const details = typeof error === 'object' && error !== null ? error as Record<string, unknown> : {}
+    const name = error instanceof Error ? error.name : typeof details.name === 'string' ? details.name : ''
+    const status = details.status ?? details.statusCode ?? details.status_code
+    const code = details.code
+    const diagnostics = [
+      name && name !== 'Error' ? name : '',
+      typeof status === 'number' || typeof status === 'string' ? `HTTP ${status}` : '',
+      typeof code === 'string' ? `code ${code}` : '',
+    ].filter(Boolean).join(' · ')
+    return `Supabase n’a pas fourni le détail de l’erreur${diagnostics ? ` (${diagnostics})` : ''}. Vérifie l’utilisateur dans Authentication → Users et le fournisseur Email.`
   }
   return message
 }
