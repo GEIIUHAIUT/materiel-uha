@@ -20,13 +20,25 @@ Sans variables Supabase, l’application fonctionne en mode démo et conserve le
 
 ```sql
 update public.profiles
-set role = 'admin', verified = true
+set role = 'admin', verified = true, protected_admin = true
 where email = 'admin@exemple.fr';
 ```
 
 5. Copiez `.env.example` vers `.env.local` et renseignez l’URL du projet et sa clé publique `anon`/publishable. Ne mettez jamais la clé `service_role` dans l’application web.
 
-Les rôles, les niveaux d’accès et les mutations sont contrôlés par les politiques RLS du schéma. Les actions de suppression globale des comptes Auth nécessitent une fonction serveur Supabase avec la clé `service_role`; une page statique GitHub ne doit jamais la recevoir.
+Les rôles, les niveaux d’accès et les mutations sont contrôlés par les politiques RLS du schéma. La suppression d’un compte Auth depuis l’application passe par une Edge Function qui vérifie le rôle admin. La clé `service_role` reste côté serveur; ne l’ajoutez jamais au frontend.
+
+Pour activer la suppression des comptes depuis l’onglet **Comptes**, déployez la fonction sécurisée après avoir lié le projet :
+
+```bash
+supabase login
+supabase link --project-ref VOTRE_PROJECT_REF
+supabase functions deploy delete-user
+```
+
+La fonction utilise les secrets fournis côté serveur par Supabase et vérifie que l’appelant est administrateur. Ne copiez jamais la clé `service_role` dans `.env.local`, dans les secrets GitHub consommés par le build frontend ou dans le code du site.
+
+Le bouton **Signaler un bug** enregistre les messages dans `public.bug_reports`. Les utilisateurs peuvent envoyer un signalement, mais les politiques RLS réservent sa lecture et son traitement aux administrateurs. Exécutez à nouveau le schéma SQL mis à jour pour créer cette table et ses policies.
 
 ## GitHub Pages
 

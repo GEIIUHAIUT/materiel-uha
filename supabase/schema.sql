@@ -49,6 +49,15 @@ create table if not exists public.app_settings (
   updated_at timestamptz not null default now()
 );
 
+create table if not exists public.bug_reports (
+  id uuid primary key default gen_random_uuid(),
+  reporter_name text not null default 'Visiteur UHA',
+  reporter_id uuid references auth.users(id) on delete set null,
+  message text not null check (char_length(btrim(message)) between 8 and 3000),
+  created_at timestamptz not null default now(),
+  resolved_at timestamptz
+);
+
 create table if not exists public.rooms (
   id uuid primary key default gen_random_uuid(),
   name text not null unique,
@@ -289,6 +298,7 @@ for each row execute function public.guard_inventory_update();
 alter table public.profiles enable row level security;
 alter table public.inventory_items enable row level security;
 alter table public.app_settings enable row level security;
+alter table public.bug_reports enable row level security;
 alter table public.rooms enable row level security;
 alter table public.equipment_names enable row level security;
 alter table public.allowed_emails enable row level security;
@@ -333,6 +343,21 @@ create policy settings_write on public.app_settings for all using (
   public.current_role() = 'admin' or (public.current_role() = 'professor' and key in ('level', 'signupEnabled', 'allowlistEnabled', 'allowlist'))
 );
 
+drop policy if exists bug_reports_submit on public.bug_reports;
+create policy bug_reports_submit on public.bug_reports for insert to anon, authenticated
+with check (
+  public.can_access_app()
+  and char_length(btrim(message)) between 8 and 3000
+  and ((auth.uid() is null and reporter_id is null) or reporter_id = auth.uid())
+);
+drop policy if exists bug_reports_admin_read on public.bug_reports;
+create policy bug_reports_admin_read on public.bug_reports for select to authenticated
+using (public.current_role() = 'admin');
+drop policy if exists bug_reports_admin_update on public.bug_reports;
+create policy bug_reports_admin_update on public.bug_reports for update to authenticated
+using (public.current_role() = 'admin')
+with check (public.current_role() = 'admin');
+
 drop policy if exists rooms_read on public.rooms;
 create policy rooms_read on public.rooms for select using (public.can_access_app());
 drop policy if exists rooms_manage on public.rooms;
@@ -352,6 +377,8 @@ grant insert, update, delete on public.inventory_items to authenticated;
 grant select, update, delete on public.profiles to authenticated;
 grant select, insert, update, delete on public.app_settings, public.rooms, public.equipment_names, public.allowed_emails to authenticated;
 grant select, insert, delete on public.blocked_emails to authenticated;
+grant insert on public.bug_reports to anon, authenticated;
+grant select, update on public.bug_reports to authenticated;
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('item-photos', 'item-photos', false, 5242880, array['image/jpeg','image/png','image/webp'])

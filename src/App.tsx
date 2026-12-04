@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent, ChangeEvent } from 'react'
 import {
-  Activity, ArrowDownUp, Bell, Boxes, Check, CheckCircle2, ChevronDown,
+  Activity, ArrowDownUp, Boxes, Bug, Check, CheckCircle2, ChevronDown, CircleHelp,
   CircleAlert, ClipboardList, Clock3, DoorOpen, Download, FilePlus2, Filter,
-  ImagePlus, LogIn, LogOut, PackageCheck, Pencil, Plus, Search,
+  ImagePlus, LogIn, PackageCheck, Pencil, Plus, Search,
   Settings2, Shield, ShieldAlert, Trash2, Users, X,
 } from 'lucide-react'
 import type { Session } from '@supabase/supabase-js'
@@ -34,12 +34,13 @@ type Equipment = {
   addedById?: string
 }
 type Account = { id: string; name: string; email: string; role: Role; lastLoginAt: string | null; joinedAt: string; protectedAdmin?: boolean }
+type BugReport = { id: string; reporter_name: string; message: string; created_at: string; resolved_at: string | null }
 type ProtectionSettings = { level: number; signupEnabled: boolean; allowlistEnabled: boolean; allowlist: string }
-type Modal = { type: 'report' | 'delete' | 'edit'; itemId: string } | { type: 'identity'; action: 'add' | 'borrow' | 'return'; itemId?: string } | null
+type Modal = { type: 'report' | 'delete' | 'edit' | 'delete-account'; itemId: string } | { type: 'identity'; action: 'add' | 'borrow' | 'return'; itemId?: string } | null
 
 const tabs: { id: TabId; label: string; icon: typeof PackageCheck }[] = [
-  { id: 'add', label: 'Ajouter matériel', icon: FilePlus2 },
-  { id: 'borrowed', label: 'Matériel pris', icon: PackageCheck },
+  { id: 'add', label: 'Ajouter du matériel', icon: FilePlus2 },
+  { id: 'borrowed', label: 'Matériel emprunté', icon: PackageCheck },
   { id: 'logs', label: 'Journal', icon: ClipboardList },
   { id: 'accounts', label: 'Comptes', icon: Users },
   { id: 'protection', label: 'Protection', icon: Shield },
@@ -99,6 +100,7 @@ function App() {
   const [activeTab, setActiveTab] = useState<TabId>('add')
   const [items, setItems] = useState<Equipment[]>(() => readStorage('uha-items', seedItems))
   const [accounts, setAccounts] = useState<Account[]>(() => readStorage('uha-accounts', seedAccounts))
+  const [bugReports, setBugReports] = useState<BugReport[]>(() => readStorage('uha-bug-reports', []))
   const [blockedEmails, setBlockedEmails] = useState<string[]>(() => readStorage('uha-blocked-emails', []))
   const [settings, setSettings] = useState<ProtectionSettings>(() => readStorage('uha-settings', initialProtection))
   const [knownRooms, setKnownRooms] = useState<string[]>(() => readStorage('uha-rooms', [...new Set(seedItems.map((item) => item.room))]))
@@ -130,6 +132,9 @@ function App() {
   const [creatingAccount, setCreatingAccount] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authDialogOpen, setAuthDialogOpen] = useState(false)
+  const [bugDialogOpen, setBugDialogOpen] = useState(false)
+  const [bugMessage, setBugMessage] = useState('')
+  const [bugSubmitting, setBugSubmitting] = useState(false)
   const [identityName, setIdentityName] = useState('')
   const [identityError, setIdentityError] = useState('')
 
@@ -147,11 +152,12 @@ function App() {
     if (isSupabaseConfigured) return
     localStorage.setItem('uha-items', JSON.stringify(items))
     localStorage.setItem('uha-accounts', JSON.stringify(accounts))
+    localStorage.setItem('uha-bug-reports', JSON.stringify(bugReports))
     localStorage.setItem('uha-blocked-emails', JSON.stringify(blockedEmails))
     localStorage.setItem('uha-settings', JSON.stringify(settings))
     localStorage.setItem('uha-rooms', JSON.stringify(knownRooms))
     localStorage.setItem('uha-equipment-names', JSON.stringify(equipmentNames))
-  }, [items, accounts, blockedEmails, settings, knownRooms, equipmentNames])
+  }, [items, accounts, bugReports, blockedEmails, settings, knownRooms, equipmentNames])
 
   useEffect(() => {
     if (!supabase) return
@@ -186,6 +192,9 @@ function App() {
         : null
       const blockedResult = session && role === 'admin'
         ? await client.from('blocked_emails').select('email')
+        : null
+      const bugReportsResult = session && role === 'admin'
+        ? await client.from('bug_reports').select('id, reporter_name, message, created_at, resolved_at').order('created_at', { ascending: false }).limit(100)
         : null
       if (cancelled) return
       const values = Object.fromEntries((settingsResult.data || []).map((entry) => [entry.key, entry.value]))
@@ -233,6 +242,7 @@ function App() {
         role: account.role as Role, lastLoginAt: account.last_sign_in_at, joinedAt: account.last_sign_in_at || '', protectedAdmin: account.protected_admin,
       })))
       if (blockedResult?.data) setBlockedEmails(blockedResult.data.map((entry) => entry.email))
+      if (bugReportsResult?.data) setBugReports(bugReportsResult.data)
       if (roomsResult.data) setKnownRooms(roomsResult.data.map((room) => room.name))
       if (namesResult.data) setEquipmentNames(namesResult.data.map((entry) => entry.name))
       setHostedReady(true)
@@ -248,7 +258,6 @@ function App() {
 
   const rooms = useMemo(() => ['Toutes les salles', ...new Set([...knownRooms, ...items.map((item) => item.room).filter(Boolean)])], [items, knownRooms])
   const checkedOutItems = items.filter((item) => item.checkedOut)
-  const reportedCount = items.filter((item) => item.reportReason).length
   const pendingCount = accounts.filter((account) => account.role === 'pending').length
   const isAdmin = role === 'admin'
   const isProfessor = role === 'professor'
@@ -493,7 +502,7 @@ function App() {
   }
 
   const deleteItem = async () => {
-    if (!modal) return
+    if (modal?.type !== 'delete') return
     const item = items.find((entry) => entry.id === modal.itemId)
     if (!item) return
     const isOwner = item.borrower === activeName || item.returner === activeName
@@ -508,6 +517,71 @@ function App() {
     setItems((current) => current.filter((entry) => entry.id !== item.id))
     setModal(null)
     notify('Entrée supprimée du journal.')
+  }
+
+  const deleteAccount = async (accountId: string) => {
+    if (!isAdmin) return
+    const account = accounts.find((entry) => entry.id === accountId)
+    if (!account || account.protectedAdmin || account.id === session?.user.id) return
+    if (supabase) {
+      const { error } = await supabase.functions.invoke('delete-user', { body: { userId: accountId } })
+      if (error) {
+        notify(`Impossible de supprimer le compte : ${error.message}`)
+        return
+      }
+    }
+    setAccounts((current) => current.filter((entry) => entry.id !== accountId))
+    setModal(null)
+    notify('Compte supprimé.')
+  }
+
+  const submitBugReport = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const message = bugMessage.trim()
+    if (message.length < 8 || bugSubmitting) return
+    setBugSubmitting(true)
+    const report = {
+      reporter_name: activeName || 'Visiteur UHA',
+      reporter_id: session?.user.id || null,
+      message,
+    }
+    try {
+      if (supabase) {
+        if (isAdmin) {
+          const { data, error } = await supabase.from('bug_reports').insert(report)
+            .select('id, reporter_name, message, created_at, resolved_at').single()
+          if (error) throw error
+          if (data) setBugReports((current) => [data, ...current])
+        } else {
+          const { error } = await supabase.from('bug_reports').insert(report)
+          if (error) throw error
+        }
+      } else {
+        setBugReports((current) => [{
+          id: crypto.randomUUID(), ...report, created_at: new Date().toISOString(), resolved_at: null,
+        }, ...current])
+      }
+      setBugMessage('')
+      setBugDialogOpen(false)
+      notify('Signalement envoyé à l’administrateur.')
+    } catch (error) {
+      notify(`Impossible d’envoyer le signalement : ${error instanceof Error ? error.message : 'erreur inconnue'}`)
+    } finally {
+      setBugSubmitting(false)
+    }
+  }
+
+  const toggleBugReportResolved = async (report: BugReport) => {
+    if (!isAdmin) return
+    const resolvedAt = report.resolved_at ? null : new Date().toISOString()
+    if (supabase) {
+      const { error } = await supabase.from('bug_reports').update({ resolved_at: resolvedAt }).eq('id', report.id)
+      if (error) {
+        notify(`Impossible de modifier le signalement : ${error.message}`)
+        return
+      }
+    }
+    setBugReports((current) => current.map((entry) => entry.id === report.id ? { ...entry, resolved_at: resolvedAt } : entry))
   }
 
   const updateRole = async (accountId: string, nextRole: Role) => {
@@ -576,7 +650,7 @@ function App() {
         <p className="eyebrow">ESPACE MATÉRIEL · UHA</p>
         <h1>{creatingAccount ? 'Créer un compte' : 'Bon retour parmi nous'}</h1>
         <p className="auth-intro">Connectez-vous pour suivre les prêts et les retours du matériel.</p>
-        <p className="test-disclaimer">Site de test. Les données peuvent être inexactes ou perdues. Utilisation sous votre responsabilité; aucune garantie de disponibilité.</p>
+        <p className="test-disclaimer">Version de test : les données peuvent être inexactes ou perdues. Utilisez l’application sous votre responsabilité; sa disponibilité n’est pas garantie.</p>
         <form onSubmit={signIn} className="auth-form">
           {creatingAccount && <label>Nom complet<input required value={authName} onChange={(event) => setAuthName(event.target.value)} autoComplete="name" /></label>}
           <label>Adresse e-mail<input required type="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} autoComplete="email" /></label>
@@ -600,18 +674,15 @@ function App() {
 
   return <div className={`app-shell role-${role}`}>
     <main className="main-area">
-      <div className="site-test-banner"><ShieldAlert size={14} /><span><b>SITE DE TEST</b> Les données peuvent être inexactes ou perdues. Utilisation sous votre responsabilité; aucune garantie de disponibilité.</span></div>
       <header className="topbar">
-        <BrandMark />
-        {(!isSupabaseConfigured || !session) && <button className="button button-secondary login-button" onClick={() => { setCreatingAccount(false); setAuthError(''); setAuthDialogOpen(true) }}><LogIn size={15} /> Connexion</button>}
+        <div className="brand-with-help"><BrandMark /><button className="test-help-button" type="button" title="Application de test : les données peuvent être inexactes ou perdues. Utilisation sous votre responsabilité; disponibilité non garantie." aria-label="À propos de la version de test"><CircleHelp size={17} /></button></div>
         <div className="topbar-actions">
           <span className={`mode-chip ${isSupabaseConfigured ? 'mode-live' : ''}`}><span />{isSupabaseConfigured ? 'Connecté' : 'Mode démo'}</span>
-          <button className="icon-button notification-button" aria-label={`${reportedCount} signalement(s)`} onClick={() => { setActiveTab('logs'); setStatusFilter('Tous les états') }}><Bell size={18} />{reportedCount > 0 && <i />}</button>
+          <button className="button button-secondary bug-report-trigger" onClick={() => setBugDialogOpen(true)}><Bug size={15} /> Signaler un bug</button>
           <div className="profile-wrap">
             <div className="profile-text"><b>{session?.user.email || activeName}</b><span>{roleNames[role]}</span></div>
-            {isSupabaseConfigured
-              ? <button className="button button-secondary logout-button" title="Se déconnecter" onClick={() => { void supabase?.auth.signOut() }}><LogOut size={15} /> Quitter</button>
-              : <select className="role-preview-select" aria-label="Simuler un rôle" value={role} onChange={(event) => {
+            {(!isSupabaseConfigured || !session) && <button className="button button-primary login-button" onClick={() => { setCreatingAccount(false); setAuthError(''); setAuthDialogOpen(true) }}><LogIn size={15} /> Connexion</button>}
+            {!isSupabaseConfigured && <select className="role-preview-select" aria-label="Simuler un rôle" value={role} onChange={(event) => {
                 const nextRole = event.target.value as Role
                 applyRole(nextRole)
                 const account = accounts.find((entry) => entry.role === nextRole)
@@ -690,7 +761,7 @@ function App() {
           </div>
         </section>}
 
-        {activeTab === 'accounts' && <section className="panel accounts-panel"><div className="panel-header"><div><h2>Comptes utilisateurs</h2><p>{accounts.length} personnes · {pendingCount} en attente de vérification</p></div><div className="account-tools"><label className="filter-select account-role-filter"><select aria-label="Filtrer par rôle" value={accountRoleFilter} onChange={(event) => setAccountRoleFilter(event.target.value)}><option value="all">Tous les rôles</option>{roleOptions.map((option) => <option key={option} value={option}>{roleNames[option]}</option>)}</select><ChevronDown size={14} /></label><label className="search-box account-search"><Search size={16} /><input placeholder="Rechercher un compte…" value={search} onChange={(event) => setSearch(event.target.value)} /></label></div></div><div className="accounts-table-wrap"><table className="accounts-table"><thead><tr><th>PERSONNE</th><th>RÔLE</th><th>INSCRIPTION</th><th>ACCÈS</th><th><span className="sr-only">Modifier</span></th></tr></thead><tbody>{accounts.filter((account) => (accountRoleFilter === 'all' || account.role === accountRoleFilter) && `${account.name} ${account.email}`.toLocaleLowerCase('fr').includes(search.toLocaleLowerCase('fr'))).map((account) => <tr key={account.id}><td><div className="account-person"><span className="account-avatar">{account.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span><span><b>{account.name}</b><small>{account.email}</small></span></div></td><td><span className={`role-badge role-${account.role}`}>{roleNames[account.role]}</span></td><td className="date-cell">{formatDate(account.joinedAt)}</td><td><span className={`access-dot ${account.role === 'blocked' ? 'access-blocked' : account.role === 'pending' ? 'access-pending' : 'access-ok'}`} />{account.role === 'blocked' ? 'Bloqué' : account.role === 'pending' ? 'À vérifier' : 'Actif'}</td><td className="account-role-actions">{(isAdmin || isProfessor && account.role === 'pending') && <><select className="role-select" aria-label={`Rôle de ${account.name}`} value={account.role} onChange={(event) => void updateRole(account.id, event.target.value as Role)}>{(isAdmin ? roleOptions : ['pending', 'student']).map((option) => <option key={option} value={option}>{roleNames[option]}</option>)}</select>{account.role === 'pending' && <button className="button button-primary account-accept" onClick={() => void updateRole(account.id, 'student')}><Check size={14} /> Accepter</button>}</>}</td></tr>)}</tbody></table></div>
+        {activeTab === 'accounts' && <section className="panel accounts-panel"><div className="panel-header"><div><h2>Comptes utilisateurs</h2><p>{accounts.length} personnes · {pendingCount} en attente de vérification</p></div><div className="account-tools"><label className="filter-select account-role-filter"><select aria-label="Filtrer par rôle" value={accountRoleFilter} onChange={(event) => setAccountRoleFilter(event.target.value)}><option value="all">Tous les rôles</option>{roleOptions.map((option) => <option key={option} value={option}>{roleNames[option]}</option>)}</select><ChevronDown size={14} /></label><label className="search-box account-search"><Search size={16} /><input placeholder="Rechercher un compte…" value={search} onChange={(event) => setSearch(event.target.value)} /></label></div></div><div className="accounts-table-wrap"><table className="accounts-table"><thead><tr><th>PERSONNE</th><th>RÔLE</th><th>INSCRIPTION</th><th>ACCÈS</th><th><span className="sr-only">Modifier</span></th></tr></thead><tbody>{accounts.filter((account) => (accountRoleFilter === 'all' || account.role === accountRoleFilter) && `${account.name} ${account.email}`.toLocaleLowerCase('fr').includes(search.toLocaleLowerCase('fr'))).map((account) => <tr key={account.id}><td><div className="account-person"><span className="account-avatar">{account.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span><span><b>{account.name}</b><small>{account.email}</small></span></div></td><td><span className={`role-badge role-${account.role}`}>{roleNames[account.role]}</span></td><td className="date-cell">{formatDate(account.joinedAt)}</td><td><span className={`access-dot ${account.role === 'blocked' ? 'access-blocked' : account.role === 'pending' ? 'access-pending' : 'access-ok'}`} />{account.role === 'blocked' ? 'Bloqué' : account.role === 'pending' ? 'À vérifier' : 'Actif'}</td><td className="account-role-actions">{(isAdmin || isProfessor && account.role === 'pending') && <><select className="role-select" aria-label={`Rôle de ${account.name}`} value={account.role} onChange={(event) => void updateRole(account.id, event.target.value as Role)}>{(isAdmin ? roleOptions : ['pending', 'student']).map((option) => <option key={option} value={option}>{roleNames[option]}</option>)}</select>{account.role === 'pending' && <button className="button button-primary account-accept" onClick={() => void updateRole(account.id, 'student')}><Check size={14} /> Accepter</button>}</>}{isAdmin && !account.protectedAdmin && account.id !== session?.user.id && <button className="action-button action-delete account-delete-button" aria-label={`Supprimer le compte ${account.name}`} title="Supprimer ce compte" onClick={() => setModal({ type: 'delete-account', itemId: account.id })}><Trash2 size={15} /></button>}</td></tr>)}</tbody></table></div>
           {!isAdmin && !isProfessor && <p className="permission-note accounts-permission">La gestion des comptes est réservée aux professeurs et administrateurs.</p>}
         </section>}
 
@@ -708,9 +779,11 @@ function App() {
 
     {modal?.type === 'report' && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null) }}><section className="dialog" role="dialog" aria-modal="true" aria-labelledby="report-title"><button className="dialog-close" aria-label="Fermer" onClick={() => setModal(null)}><X size={18} /></button><span className="dialog-icon dialog-icon-alert"><CircleAlert size={20} /></span><p className="eyebrow">JOURNAL · SIGNALEMENT</p><h2 id="report-title">Signaler ce matériel</h2><p className="dialog-intro">Indiquez le problème constaté. Votre nom et la date seront enregistrés avec le signalement.</p><form onSubmit={submitReport}><label className="dialog-label">Raison du signalement<textarea autoFocus required rows={4} placeholder="Décrivez le problème…" value={reportReason} onChange={(event) => setReportReason(event.target.value)} /></label><div className="dialog-footer"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Annuler</button><button type="submit" className="button button-danger"><CircleAlert size={16} /> Enregistrer le signalement</button></div></form></section></div>}
     {modal?.type === 'delete' && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null) }}><section className="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title"><button className="dialog-close" aria-label="Fermer" onClick={() => setModal(null)}><X size={18} /></button><span className="dialog-icon dialog-icon-alert"><Trash2 size={20} /></span><p className="eyebrow">ACTION IRRÉVERSIBLE</p><h2 id="delete-title">Supprimer cette entrée ?</h2><p className="dialog-intro">Le matériel et son historique seront retirés du journal.</p><div className="dialog-footer"><button className="button button-secondary" onClick={() => setModal(null)}>Annuler</button><button className="button button-danger" onClick={() => void deleteItem()}><Trash2 size={16} /> Supprimer</button></div></section></div>}
+    {modal?.type === 'delete-account' && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null) }}><section className="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-account-title"><button className="dialog-close" aria-label="Fermer" onClick={() => setModal(null)}><X size={18} /></button><span className="dialog-icon dialog-icon-alert"><Trash2 size={20} /></span><p className="eyebrow">ACTION IRRÉVERSIBLE</p><h2 id="delete-account-title">Supprimer ce compte ?</h2><p className="dialog-intro">Le compte et son accès à l’application seront supprimés. Cette action est définitive.</p><div className="dialog-footer"><button className="button button-secondary" onClick={() => setModal(null)}>Annuler</button><button className="button button-danger" onClick={() => void deleteAccount(modal.itemId)}><Trash2 size={16} /> Supprimer le compte</button></div></section></div>}
     {modal?.type === 'edit' && editingItem && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null) }}><section className="dialog" role="dialog" aria-modal="true" aria-labelledby="edit-title"><button className="dialog-close" aria-label="Fermer" onClick={() => setModal(null)}><X size={18} /></button><p className="eyebrow">MATÉRIEL EMPRUNTÉ</p><h2 id="edit-title">Modifier les informations</h2><p className="dialog-intro">Modifiez les détails du matériel. La date d’emprunt ne sera pas changée.</p><form onSubmit={saveItemEdits} className="edit-item-form"><label className="dialog-label">Nom du matériel<input className="identity-input" value={editName} onChange={(event) => setEditName(event.target.value)} /></label><label className="dialog-label">Salle de prise<input className="identity-input" value={editRoom} onChange={(event) => setEditRoom(event.target.value)} /></label><label className="dialog-label">Message d’ajout<textarea rows={3} value={editNote} onChange={(event) => setEditNote(event.target.value)} /></label><p className="borrow-date-note">Emprunt du {formatDate(editingItem.borrowedAt)}</p><div className="dialog-footer"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Annuler</button><button type="submit" className="button button-primary">Enregistrer</button></div></form></section></div>}
     {modal?.type === 'identity' && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null) }}><section className="dialog" role="dialog" aria-modal="true" aria-labelledby="identity-title"><button className="dialog-close" aria-label="Fermer" onClick={() => setModal(null)}><X size={18} /></button><p className="eyebrow">ACTION INVITÉE</p><h2 id="identity-title">Quel est votre nom ?</h2><p className="dialog-intro">Votre nom sera associé à cette action dans le journal du matériel.</p><form onSubmit={submitGuestIdentity}><label className="dialog-label">Prénom et nom<input className="identity-input" required autoFocus value={identityName} onChange={(event) => setIdentityName(event.target.value)} autoComplete="name" /></label>{identityError && <p className="auth-error" role="alert">{identityError}</p>}<div className="dialog-footer"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Annuler</button><button type="submit" className="button button-primary">Continuer</button></div></form></section></div>}
     {authDialogOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthDialogOpen(false) }}><section className="dialog auth-dialog" role="dialog" aria-modal="true" aria-labelledby="auth-title"><button className="dialog-close" aria-label="Fermer" onClick={() => setAuthDialogOpen(false)}><X size={18} /></button><BrandMark /><p className="eyebrow">ESPACE MATÉRIEL · UHA</p><h2 id="auth-title">{creatingAccount ? 'Créer un compte' : 'Connexion'}</h2><p className="dialog-intro">Connectez-vous ou créez un compte pour retrouver vos emprunts.</p><form onSubmit={signIn} className="auth-form">{creatingAccount && <label>Nom complet<input required value={authName} onChange={(event) => setAuthName(event.target.value)} autoComplete="name" /></label>}<label>Adresse e-mail<input required type="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} autoComplete="email" /></label><label>Mot de passe<input required minLength={8} type="password" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} autoComplete={creatingAccount ? 'new-password' : 'current-password'} /></label>{authError && <p className="auth-error" role="alert">{authError}</p>}<button className="button button-primary auth-submit" type="submit">{creatingAccount ? 'Créer mon compte' : 'Se connecter'} <ArrowDownUp size={16} /></button></form><button className="text-button auth-switch" onClick={() => { setCreatingAccount((current) => !current); setAuthError('') }}>{creatingAccount ? 'Déjà un compte ? Se connecter' : 'Première visite ? Créer un compte'}</button></section></div>}
+    {bugDialogOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setBugDialogOpen(false) }}><section className="dialog bug-dialog" role="dialog" aria-modal="true" aria-labelledby="bug-dialog-title"><button className="dialog-close" aria-label="Fermer" onClick={() => setBugDialogOpen(false)}><X size={18} /></button><span className="dialog-icon bug-dialog-icon"><Bug size={20} /></span><p className="eyebrow">AIDE</p><h2 id="bug-dialog-title">{isAdmin ? 'Signalements de bugs' : 'Signaler un bug'}</h2>{isAdmin ? <div className="bug-report-list">{bugReports.length ? bugReports.map((report) => <article className={`bug-report ${report.resolved_at ? 'bug-report-resolved' : ''}`} key={report.id}><div className="bug-report-heading"><b>{report.reporter_name}</b><time>{formatDate(report.created_at)}</time></div><p>{report.message}</p><button className="button button-secondary" onClick={() => void toggleBugReportResolved(report)}>{report.resolved_at ? 'Rouvrir' : 'Marquer traité'}</button></article>) : <p className="bug-empty">Aucun signalement pour le moment.</p>}</div> : <><p className="dialog-intro">Décris le problème rencontré. Seuls les administrateurs pourront lire le signalement.</p><form onSubmit={submitBugReport} className="bug-report-form"><label className="dialog-label">Description<textarea required minLength={8} maxLength={3000} rows={5} placeholder="Que s’est-il passé ? Quelles étapes permettent de reproduire le problème ?" value={bugMessage} onChange={(event) => setBugMessage(event.target.value)} /></label><small className="bug-character-count">{bugMessage.length}/3000</small><div className="dialog-footer"><button type="button" className="button button-secondary" onClick={() => setBugDialogOpen(false)}>Annuler</button><button type="submit" className="button button-primary" disabled={bugSubmitting}>{bugSubmitting ? 'Envoi…' : 'Envoyer le signalement'}</button></div></form></>}</section></div>}
     {toast && <div className="toast" role="status"><CheckCircle2 size={17} />{toast}<button aria-label="Fermer" onClick={() => setToast('')}><X size={15} /></button></div>}
   </div>
 }
