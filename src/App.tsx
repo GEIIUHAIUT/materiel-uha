@@ -118,6 +118,19 @@ const authErrorMessage = (error: unknown) => {
   return message
 }
 
+const functionErrorMessage = async (error: unknown) => {
+  if (typeof error === 'object' && error !== null && 'context' in error) {
+    const context = error.context
+    if (context instanceof Response) {
+      const body = await context.clone().json().catch(() => undefined) as Record<string, unknown> | undefined
+      if (typeof body?.error === 'string') return body.error
+      if (typeof body?.message === 'string') return body.message
+      return `Erreur HTTP ${context.status}. ${errorMessage(error)}`
+    }
+  }
+  return errorMessage(error)
+}
+
 const roleNames: Record<string, string> = {
   invited: 'Invité', pending: 'En attente', student: 'Étudiant', professor: 'Professeur', admin: 'Administrateur', blocked: 'Bloqué',
 }
@@ -554,7 +567,7 @@ function App() {
     if (supabase) {
       const { error } = await supabase.functions.invoke('delete-user', { body: { userId: accountId } })
       if (error) {
-        notify(`Impossible de supprimer le compte : ${errorMessage(error)}. Vérifie que l’Edge Function « delete-user » est déployée.`)
+        notify(`Suppression refusée : ${await functionErrorMessage(error)}`)
         return
       }
     }
