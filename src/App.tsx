@@ -92,6 +92,12 @@ const formatDate = (value: string) => value
   ? new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(value))
   : '—'
 
+const errorMessage = (error: unknown) => {
+  if (error instanceof Error) return error.message
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') return error.message
+  return String(error)
+}
+
 const roleNames: Record<string, string> = {
   invited: 'Invité', pending: 'En attente', student: 'Étudiant', professor: 'Professeur', admin: 'Administrateur', blocked: 'Bloqué',
 }
@@ -391,7 +397,9 @@ function App() {
     notify(`${item.name} est indiqué comme rangé.`)
   }
 
-  const isCurrentBorrower = (item: Equipment) => item.borrowerId === session?.user.id || item.borrower === activeName
+  const isCurrentBorrower = (item: Equipment) => session
+    ? item.borrowerId === session.user.id
+    : item.borrower === activeName
 
   const editItem = (item: Equipment) => {
     if (!item.checkedOut || !isCurrentBorrower(item)) return
@@ -526,7 +534,7 @@ function App() {
     if (supabase) {
       const { error } = await supabase.functions.invoke('delete-user', { body: { userId: accountId } })
       if (error) {
-        notify(`Impossible de supprimer le compte : ${error.message}`)
+        notify(`Impossible de supprimer le compte : ${errorMessage(error)}. Vérifie que l’Edge Function « delete-user » est déployée.`)
         return
       }
     }
@@ -565,7 +573,7 @@ function App() {
       setBugDialogOpen(false)
       notify('Signalement envoyé à l’administrateur.')
     } catch (error) {
-      notify(`Impossible d’envoyer le signalement : ${error instanceof Error ? error.message : 'erreur inconnue'}`)
+      notify(`Impossible d’envoyer le signalement : ${errorMessage(error)}`)
     } finally {
       setBugSubmitting(false)
     }
@@ -668,6 +676,9 @@ function App() {
   if (isSupabaseConfigured && !hostedReady) return <div className="screen-state">Chargement du matériel…</div>
   const roleOptions: Role[] = ['invited', 'pending', 'student', 'professor', 'admin', 'blocked']
   const editingItem = modal?.type === 'edit' ? items.find((item) => item.id === modal.itemId) : undefined
+  const visibleBorrowedItems = checkedOutItems
+    .filter((item) => roomFilter === 'Toutes les salles' || item.room === roomFilter)
+    .filter((item) => isAdmin || isProfessor || isCurrentBorrower(item))
   const isVisibleLog = (item: Equipment) => canModerate
     || item.borrowerId === session?.user.id || item.returnerId === session?.user.id
     || item.borrower === activeName || item.returner === activeName
@@ -681,7 +692,7 @@ function App() {
           <button className="button button-secondary bug-report-trigger" onClick={() => setBugDialogOpen(true)}><Bug size={15} /> Signaler un bug</button>
           <div className="profile-wrap">
             <div className="profile-text"><b>{session?.user.email || activeName}</b><span>{roleNames[role]}</span></div>
-            {(!isSupabaseConfigured || !session) && <button className="button button-primary login-button" onClick={() => { setCreatingAccount(false); setAuthError(''); setAuthDialogOpen(true) }}><LogIn size={15} /> Connexion</button>}
+            {(role === 'invited' || !session) && <button className="button button-primary login-button" onClick={() => { setCreatingAccount(false); setAuthError(''); setAuthDialogOpen(true) }}><LogIn size={15} /> Connexion</button>}
             {!isSupabaseConfigured && <select className="role-preview-select" aria-label="Simuler un rôle" value={role} onChange={(event) => {
                 const nextRole = event.target.value as Role
                 applyRole(nextRole)
@@ -696,7 +707,7 @@ function App() {
       <nav className="top-nav" aria-label="Navigation principale">
         {visibleTabs.map(({ id, label, icon: Icon }) => <button key={id} className={`top-nav-item ${activeTab === id ? 'top-nav-item-active' : ''}`} onClick={() => setActiveTab(id)}>
           <Icon size={16} strokeWidth={1.8} /><span>{label}</span>
-          {id === 'borrowed' && checkedOutItems.length > 0 && <span className="top-nav-count">{checkedOutItems.length}</span>}
+          {id === 'borrowed' && visibleBorrowedItems.length > 0 && <span className="top-nav-count">{visibleBorrowedItems.length}</span>}
           {id === 'accounts' && pendingCount > 0 && <span className="top-nav-count top-nav-count-warm">{pendingCount}</span>}
         </button>)}
       </nav>
@@ -749,15 +760,15 @@ function App() {
         </div>}
 
         {activeTab === 'borrowed' && <section className="panel borrowed-panel">
-          <div className="panel-header"><div><p>{checkedOutItems.length} équipement{checkedOutItems.length === 1 ? '' : 's'} en circulation</p></div><label className="filter-select"><Filter size={15} /><select value={roomFilter} onChange={(event) => setRoomFilter(event.target.value)}>{rooms.map((room) => <option key={room}>{room}</option>)}</select><ChevronDown size={14} /></label></div>
-          <div className="borrowed-list">{checkedOutItems.filter((item) => roomFilter === 'Toutes les salles' || item.room === roomFilter).filter((item) => canModerate || item.borrower === activeName).map((item) => <article className="borrowed-item" key={item.id}>
+          <div className="panel-header"><div><p>{visibleBorrowedItems.length} équipement{visibleBorrowedItems.length === 1 ? '' : 's'} en circulation</p></div><label className="filter-select"><Filter size={15} /><select value={roomFilter} onChange={(event) => setRoomFilter(event.target.value)}>{rooms.map((room) => <option key={room}>{room}</option>)}</select><ChevronDown size={14} /></label></div>
+          <div className="borrowed-list">{visibleBorrowedItems.map((item) => <article className="borrowed-item" key={item.id}>
             <div className={`borrowed-photo ${item.photo ? 'has-photo' : ''}`}>{item.photo ? <img src={item.photo} alt="" /> : <Boxes size={23} />}</div>
             <div className="borrowed-info"><div className="borrowed-title"><h3>{item.name}</h3><span className="status-pill status-out"><i />Pris</span>{isCurrentBorrower(item) && <button className="button button-secondary item-edit-button" onClick={() => editItem(item)}><Pencil size={14} /> Modifier</button>}</div>
               <div className="borrowed-details"><span><DoorOpen size={14} />{item.room}</span><span><Users size={14} />{item.borrower}</span><span><Clock3 size={14} />Depuis le {formatDate(item.borrowedAt)}</span></div>
             </div>
             {(canModerate || item.borrower === activeName) && <button className="button button-secondary" onClick={() => void returnItem(item)}><Check size={16} /> Marquer rangé</button>}
           </article>)}
-            {checkedOutItems.length === 0 && <div className="empty-state"><PackageCheck size={24} /><b>Tout le matériel est rangé</b><span>Les prochains emprunts apparaîtront ici.</span></div>}
+            {visibleBorrowedItems.length === 0 && <div className="empty-state"><PackageCheck size={24} /><b>{isAdmin || isProfessor ? 'Tout le matériel est rangé' : 'Aucun emprunt à afficher'}</b><span>{isAdmin || isProfessor ? 'Les prochains emprunts apparaîtront ici.' : 'Vos emprunts en cours apparaîtront ici.'}</span></div>}
           </div>
         </section>}
 
