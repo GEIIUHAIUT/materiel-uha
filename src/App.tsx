@@ -98,6 +98,17 @@ const errorMessage = (error: unknown) => {
   return String(error)
 }
 
+const authErrorMessage = (error: unknown) => {
+  const message = errorMessage(error).trim()
+  if (/invalid login credentials/i.test(message)) return 'Adresse e-mail ou mot de passe incorrect.'
+  if (/email not confirmed/i.test(message)) return 'Cette adresse doit être confirmée dans Supabase avant la connexion.'
+  if (/failed to fetch|fetch failed|network/i.test(message)) return 'Connexion au serveur Supabase impossible. Vérifie l’URL, la clé publique et ta connexion Internet.'
+  if (!message || message === '{}' || message === '[object Object]') {
+    return 'Supabase a renvoyé une erreur sans détail. Vérifie l’adresse, le mot de passe et le fournisseur Email dans Supabase.'
+  }
+  return message
+}
+
 const roleNames: Record<string, string> = {
   invited: 'Invité', pending: 'En attente', student: 'Étudiant', professor: 'Professeur', admin: 'Administrateur', blocked: 'Bloqué',
 }
@@ -622,14 +633,18 @@ function App() {
       setAuthError('Connexion indisponible en mode démo. Configurez les variables Supabase pour créer un compte.')
       return
     }
-    const result = creatingAccount
-      ? await supabase.auth.signUp({ email: authEmail, password: authPassword, options: { data: { full_name: authName } } })
-      : await supabase.auth.signInWithPassword({ email: authEmail, password: authPassword })
-    if (result.error) setAuthError(result.error.message)
-    else if (result.data.session) {
-      setAuthError('')
-      setAuthDialogOpen(false)
-    } else if (creatingAccount) setAuthError('Désactivez la confirmation par e-mail dans Authentication → Providers → Email, côté Supabase.')
+    try {
+      const result = creatingAccount
+        ? await supabase.auth.signUp({ email: authEmail, password: authPassword, options: { data: { full_name: authName } } })
+        : await supabase.auth.signInWithPassword({ email: authEmail, password: authPassword })
+      if (result.error) setAuthError(authErrorMessage(result.error))
+      else if (result.data.session) {
+        setAuthError('')
+        setAuthDialogOpen(false)
+      } else if (creatingAccount) setAuthError('Désactive la confirmation par e-mail dans Authentication → Providers → Email, côté Supabase.')
+    } catch (error) {
+      setAuthError(authErrorMessage(error))
+    }
   }
 
   const signInAsGuest = async () => {
