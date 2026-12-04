@@ -96,7 +96,7 @@ const roleNames: Record<string, string> = {
 }
 
 function App() {
-  const [activeTab, setActiveTab] = useState<TabId>('logs')
+  const [activeTab, setActiveTab] = useState<TabId>('add')
   const [items, setItems] = useState<Equipment[]>(() => readStorage('uha-items', seedItems))
   const [accounts, setAccounts] = useState<Account[]>(() => readStorage('uha-accounts', seedAccounts))
   const [blockedEmails, setBlockedEmails] = useState<string[]>(() => readStorage('uha-blocked-emails', []))
@@ -136,6 +136,11 @@ function App() {
   const notify = (message: string) => {
     setToast(message)
     window.setTimeout(() => setToast(''), 3200)
+  }
+
+  const applyRole = (nextRole: Role) => {
+    setRole(nextRole)
+    if (nextRole !== 'admin' && nextRole !== 'professor' && (activeTab === 'accounts' || activeTab === 'protection')) setActiveTab('logs')
   }
 
   useEffect(() => {
@@ -188,6 +193,7 @@ function App() {
       if (settingsResult.data?.length) setSettings((current) => ({ ...current, ...values }))
       if (!session) {
         setRole('invited')
+        setActiveTab((current) => current === 'accounts' || current === 'protection' ? 'logs' : current)
         setActiveName('Visiteur UHA')
       }
       if (profileResult?.data) {
@@ -203,6 +209,9 @@ function App() {
           return
         }
         setRole(nextRole)
+        if (nextRole !== 'admin' && nextRole !== 'professor') {
+          setActiveTab((current) => current === 'accounts' || current === 'protection' ? 'logs' : current)
+        }
         setActiveName(profileResult.data.full_name || session?.user.email || 'Utilisateur')
       }
       if (itemResult.data) setItems(await Promise.all(itemResult.data.map(async (row) => {
@@ -243,6 +252,8 @@ function App() {
   const pendingCount = accounts.filter((account) => account.role === 'pending').length
   const isAdmin = role === 'admin'
   const isProfessor = role === 'professor'
+  const hasManagementAccess = isAdmin || isProfessor
+  const visibleTabs = tabs.filter(({ id }) => hasManagementAccess || (id !== 'accounts' && id !== 'protection'))
   const canModerate = isAdmin || isProfessor || (activeTab === 'borrowed' && role !== 'blocked')
   const canBorrow = role !== 'blocked'
   const activeTabInfo = tabs.find((tab) => tab.id === activeTab)!
@@ -260,8 +271,8 @@ function App() {
     const matchesDateRange = dateRangeFilter === 'Tout temps' || (movementAge >= 0 && movementAge <= 24 * 60 * 60 * 1000)
     const isOwner = item.borrowerId === session?.user.id || item.returnerId === session?.user.id
       || item.borrower === activeName || item.returner === activeName
-    return matchesSearch && matchesRoom && matchesStatus && matchesActivity && matchesDateRange && (canModerate || (role === 'invited' && settings.level === 0) || isOwner)
-  }), [items, search, roomFilter, statusFilter, activityFilter, dateRangeFilter, canModerate, session, activeName, role, settings.level])
+    return matchesSearch && matchesRoom && matchesStatus && matchesActivity && matchesDateRange && (canModerate || isOwner)
+  }), [items, search, roomFilter, statusFilter, activityFilter, dateRangeFilter, canModerate, session, activeName])
 
   const updateHostedItem = async (item: Equipment, create = false, actorSession: Session | null = session) => {
     if (!supabase || !actorSession) return
@@ -450,7 +461,7 @@ function App() {
       return
     }
     setActiveName(name)
-    setRole('invited')
+    applyRole('invited')
     setModal(null)
     if (action.action === 'add') await performAddItem(name, data.session)
     else {
@@ -583,7 +594,9 @@ function App() {
   if (isSupabaseConfigured && !hostedReady) return <div className="screen-state">Chargement du matériel…</div>
   const roleOptions: Role[] = ['invited', 'pending', 'student', 'professor', 'admin', 'blocked']
   const editingItem = modal?.type === 'edit' ? items.find((item) => item.id === modal.itemId) : undefined
-  const isVisibleLog = (item: Equipment) => canModerate || (role === 'invited' && settings.level === 0) || item.borrower === activeName || item.returner === activeName
+  const isVisibleLog = (item: Equipment) => canModerate
+    || item.borrowerId === session?.user.id || item.returnerId === session?.user.id
+    || item.borrower === activeName || item.returner === activeName
 
   return <div className={`app-shell role-${role}`}>
     <main className="main-area">
@@ -600,7 +613,7 @@ function App() {
               ? <button className="button button-secondary logout-button" title="Se déconnecter" onClick={() => { void supabase?.auth.signOut() }}><LogOut size={15} /> Quitter</button>
               : <select className="role-preview-select" aria-label="Simuler un rôle" value={role} onChange={(event) => {
                 const nextRole = event.target.value as Role
-                setRole(nextRole)
+                applyRole(nextRole)
                 const account = accounts.find((entry) => entry.role === nextRole)
                 setActiveName(account?.name || (nextRole === 'admin' ? 'Camille Petit' : 'Visiteur UHA'))
               }}>
@@ -610,7 +623,7 @@ function App() {
         </div>
       </header>
       <nav className="top-nav" aria-label="Navigation principale">
-        {tabs.map(({ id, label, icon: Icon }) => <button key={id} className={`top-nav-item ${activeTab === id ? 'top-nav-item-active' : ''}`} onClick={() => setActiveTab(id)}>
+        {visibleTabs.map(({ id, label, icon: Icon }) => <button key={id} className={`top-nav-item ${activeTab === id ? 'top-nav-item-active' : ''}`} onClick={() => setActiveTab(id)}>
           <Icon size={16} strokeWidth={1.8} /><span>{label}</span>
           {id === 'borrowed' && checkedOutItems.length > 0 && <span className="top-nav-count">{checkedOutItems.length}</span>}
           {id === 'accounts' && pendingCount > 0 && <span className="top-nav-count top-nav-count-warm">{pendingCount}</span>}
