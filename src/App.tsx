@@ -171,6 +171,7 @@ function App() {
   const [creatingAccount, setCreatingAccount] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authDialogOpen, setAuthDialogOpen] = useState(false)
+  const [aboutOpen, setAboutOpen] = useState(false)
   const [bugDialogOpen, setBugDialogOpen] = useState(false)
   const [bugMessage, setBugMessage] = useState('')
   const [bugSubmitting, setBugSubmitting] = useState(false)
@@ -299,6 +300,7 @@ function App() {
   const checkedOutItems = items.filter((item) => item.checkedOut)
   const pendingCount = accounts.filter((account) => account.role === 'pending').length
   const isAdmin = role === 'admin'
+  const isPrimaryAdmin = Boolean(session && accounts.some((account) => account.id === session.user.id && account.protectedAdmin))
   const isProfessor = role === 'professor'
   const hasManagementAccess = isAdmin || isProfessor
   const visibleTabs = tabs.filter(({ id }) => hasManagementAccess || (id !== 'accounts' && id !== 'protection'))
@@ -565,7 +567,14 @@ function App() {
     const account = accounts.find((entry) => entry.id === accountId)
     if (!account || account.protectedAdmin || account.id === session?.user.id) return
     if (supabase) {
-      const { error } = await supabase.functions.invoke('delete-user', { body: { userId: accountId } })
+      if (!session) {
+        notify('Votre session a expiré. Reconnectez-vous puis réessayez.')
+        return
+      }
+      const { error } = await supabase.functions.invoke('delete-user', {
+        body: { userId: accountId },
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      })
       if (error) {
         notify(`Suppression refusée : ${await functionErrorMessage(error)}`)
         return
@@ -626,12 +635,31 @@ function App() {
   }
 
   const updateRole = async (accountId: string, nextRole: Role) => {
-    if (!isAdmin && !(isProfessor && accounts.some((account) => account.id === accountId && account.role === 'pending' && nextRole === 'student'))) return
-    setAccounts((current) => current.map((account) => account.id === accountId ? { ...account, role: nextRole } : account))
+    const account = accounts.find((entry) => entry.id === accountId)
+    if (!account) return
+    if (!isAdmin && !(isProfessor && account.role === 'pending' && nextRole === 'student')) return
+    if (supabase && session && account.role !== nextRole) {
+      if (account.id === session.user.id) {
+        notify('Vous ne pouvez pas modifier votre propre rôle.')
+        return
+      }
+      if (account.protectedAdmin) {
+        notify('Le rôle du premier administrateur ne peut pas être modifié.')
+        return
+      }
+      if ((account.role === 'admin' || nextRole === 'admin') && !isPrimaryAdmin) {
+        notify('Seul le premier administrateur peut gérer les rôles administrateur.')
+        return
+      }
+    }
     if (supabase) {
       const { error } = await supabase.from('profiles').update({ role: nextRole, verified: nextRole === 'student' }).eq('id', accountId)
-      if (error) notify(`Modification refusée : ${error.message}`)
+      if (error) {
+        notify(`Modification refusée : ${error.message}`)
+        return
+      }
     }
+    setAccounts((current) => current.map((entry) => entry.id === accountId ? { ...entry, role: nextRole } : entry))
   }
 
   const updateProtection = async (changes: Partial<ProtectionSettings>) => {
@@ -695,7 +723,7 @@ function App() {
         <p className="eyebrow">ESPACE MATÉRIEL · UHA</p>
         <h1>{creatingAccount ? 'Créer un compte' : 'Bon retour parmi nous'}</h1>
         <p className="auth-intro">Connectez-vous pour suivre les prêts et les retours du matériel.</p>
-        <p className="test-disclaimer">Version de test : les données peuvent être inexactes ou perdues. Utilisez l’application sous votre responsabilité; sa disponibilité n’est pas garantie.</p>
+        <p className="test-disclaimer">Projet expérimental et non officiel réalisé par un étudiant de GEII. Les données peuvent être inexactes ou perdues; la disponibilité n’est pas garantie.</p>
         <form onSubmit={signIn} className="auth-form">
           {creatingAccount && <label>Nom complet<input required value={authName} onChange={(event) => setAuthName(event.target.value)} autoComplete="name" /></label>}
           <label>Adresse e-mail<input required type="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} autoComplete="email" /></label>
@@ -723,7 +751,7 @@ function App() {
   return <div className={`app-shell role-${role}`}>
     <main className="main-area">
       <header className="topbar">
-        <div className="brand-with-help"><BrandMark /><button className="test-help-button" type="button" title="Application de test : les données peuvent être inexactes ou perdues. Utilisation sous votre responsabilité; disponibilité non garantie." aria-label="À propos de la version de test"><CircleHelp size={17} /></button></div>
+        <div className="brand-with-help"><BrandMark /><button className="test-help-button" type="button" title="À propos de UHAmateriel" aria-label="À propos de UHAmateriel" onClick={() => setAboutOpen(true)}><CircleHelp size={17} /></button></div>
         <div className="topbar-actions">
           <span className={`mode-chip ${isSupabaseConfigured ? 'mode-live' : ''}`}><span />{isSupabaseConfigured ? 'Connecté' : 'Mode démo'}</span>
           <button className="button button-secondary bug-report-trigger" onClick={() => setBugDialogOpen(true)}><Bug size={15} /> Signaler un bug</button>
@@ -741,6 +769,7 @@ function App() {
           </div>
         </div>
       </header>
+      <div className="site-test-banner" role="note"><CircleAlert size={15} /><span><b>PROJET EXPÉRIMENTAL · NON OFFICIEL</b> Réalisé par un étudiant de GEII. Ce site n’est pas un service officiel de l’UHA; les données et la disponibilité ne sont pas garanties.</span></div>
       <nav className="top-nav" aria-label="Navigation principale">
         {visibleTabs.map(({ id, label, icon: Icon }) => <button key={id} className={`top-nav-item ${activeTab === id ? 'top-nav-item-active' : ''}`} onClick={() => setActiveTab(id)}>
           <Icon size={16} strokeWidth={1.8} /><span>{label}</span>
@@ -832,6 +861,7 @@ function App() {
     {modal?.type === 'identity' && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null) }}><section className="dialog" role="dialog" aria-modal="true" aria-labelledby="identity-title"><button className="dialog-close" aria-label="Fermer" onClick={() => setModal(null)}><X size={18} /></button><p className="eyebrow">ACTION INVITÉE</p><h2 id="identity-title">Quel est votre nom ?</h2><p className="dialog-intro">Votre nom sera associé à cette action dans le journal du matériel.</p><form onSubmit={submitGuestIdentity}><label className="dialog-label">Prénom et nom<input className="identity-input" required autoFocus value={identityName} onChange={(event) => setIdentityName(event.target.value)} autoComplete="name" /></label>{identityError && <p className="auth-error" role="alert">{identityError}</p>}<div className="dialog-footer"><button type="button" className="button button-secondary" onClick={() => setModal(null)}>Annuler</button><button type="submit" className="button button-primary">Continuer</button></div></form></section></div>}
     {authDialogOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthDialogOpen(false) }}><section className="dialog auth-dialog" role="dialog" aria-modal="true" aria-labelledby="auth-title"><button className="dialog-close" aria-label="Fermer" onClick={() => setAuthDialogOpen(false)}><X size={18} /></button><BrandMark /><p className="eyebrow">ESPACE MATÉRIEL · UHA</p><h2 id="auth-title">{creatingAccount ? 'Créer un compte' : 'Connexion'}</h2><p className="dialog-intro">Connectez-vous ou créez un compte pour retrouver vos emprunts.</p><form onSubmit={signIn} className="auth-form">{creatingAccount && <label>Nom complet<input required value={authName} onChange={(event) => setAuthName(event.target.value)} autoComplete="name" /></label>}<label>Adresse e-mail<input required type="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} autoComplete="email" /></label><label>Mot de passe<input required minLength={8} type="password" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} autoComplete={creatingAccount ? 'new-password' : 'current-password'} /></label>{authError && <p className="auth-error" role="alert">{authError}</p>}<button className="button button-primary auth-submit" type="submit">{creatingAccount ? 'Créer mon compte' : 'Se connecter'} <ArrowDownUp size={16} /></button></form><button className="text-button auth-switch" onClick={() => { setCreatingAccount((current) => !current); setAuthError('') }}>{creatingAccount ? 'Déjà un compte ? Se connecter' : 'Première visite ? Créer un compte'}</button></section></div>}
     {bugDialogOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setBugDialogOpen(false) }}><section className="dialog bug-dialog" role="dialog" aria-modal="true" aria-labelledby="bug-dialog-title"><button className="dialog-close" aria-label="Fermer" onClick={() => setBugDialogOpen(false)}><X size={18} /></button><span className="dialog-icon bug-dialog-icon"><Bug size={20} /></span><p className="eyebrow">AIDE</p><h2 id="bug-dialog-title">{isAdmin ? 'Signalements de bugs' : 'Signaler un bug'}</h2>{isAdmin ? <div className="bug-report-list">{bugReports.length ? bugReports.map((report) => <article className={`bug-report ${report.resolved_at ? 'bug-report-resolved' : ''}`} key={report.id}><div className="bug-report-heading"><b>{report.reporter_name}</b><time>{formatDate(report.created_at)}</time></div><p>{report.message}</p><button className="button button-secondary" onClick={() => void toggleBugReportResolved(report)}>{report.resolved_at ? 'Rouvrir' : 'Marquer traité'}</button></article>) : <p className="bug-empty">Aucun signalement pour le moment.</p>}</div> : <><p className="dialog-intro">Décris le problème rencontré. Seuls les administrateurs pourront lire le signalement.</p><form onSubmit={submitBugReport} className="bug-report-form"><label className="dialog-label">Description<textarea required minLength={8} maxLength={3000} rows={5} placeholder="Que s’est-il passé ? Quelles étapes permettent de reproduire le problème ?" value={bugMessage} onChange={(event) => setBugMessage(event.target.value)} /></label><small className="bug-character-count">{bugMessage.length}/3000</small><div className="dialog-footer"><button type="button" className="button button-secondary" onClick={() => setBugDialogOpen(false)}>Annuler</button><button type="submit" className="button button-primary" disabled={bugSubmitting}>{bugSubmitting ? 'Envoi…' : 'Envoyer le signalement'}</button></div></form></>}</section></div>}
+    {aboutOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAboutOpen(false) }}><section className="dialog" role="dialog" aria-modal="true" aria-labelledby="about-title"><button className="dialog-close" aria-label="Fermer" onClick={() => setAboutOpen(false)}><X size={18} /></button><span className="dialog-icon"><CircleHelp size={20} /></span><p className="eyebrow">À PROPOS</p><h2 id="about-title">UHAmateriel</h2><p className="dialog-intro">Projet expérimental, non officiel, de gestion et de suivi du matériel pédagogique.</p><p className="dialog-intro">Hébergé sur GitHub Pages et utilisant Supabase pour l’authentification et les données. Réalisé par un étudiant de GEII; ce projet n’est pas un service officiel de l’UHA.</p><a href="https://uhamateriel.github.io/uhamateriel/">uhamateriel.github.io/uhamateriel</a></section></div>}
     {toast && <div className="toast" role="status"><CheckCircle2 size={17} />{toast}<button aria-label="Fermer" onClick={() => setToast('')}><X size={15} /></button></div>}
   </div>
 }

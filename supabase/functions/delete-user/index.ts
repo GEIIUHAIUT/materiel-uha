@@ -30,12 +30,18 @@ Deno.serve(async (request) => {
   if (userError || !userData.user) return jsonResponse(401, { error: 'Session invalide.' })
 
   const adminClient = createClient(supabaseUrl, serviceRoleKey)
-  const { data: requester } = await adminClient
+  const { data: requester, error: requesterError } = await adminClient
     .from('profiles')
     .select('role')
     .eq('id', userData.user.id)
     .maybeSingle()
-  if (requester?.role !== 'admin') return jsonResponse(403, { error: 'Action réservée aux administrateurs.' })
+  if (requesterError) {
+    console.error('Échec de lecture du profil demandeur:', requesterError)
+    return jsonResponse(500, { error: 'Impossible de vérifier le rôle. Vérifiez la configuration Supabase et le profil utilisateur.' })
+  }
+  if (requester?.role !== 'admin') {
+    return jsonResponse(403, { error: 'Le profil lié à cette session n’a pas le rôle admin dans public.profiles.' })
+  }
 
   let userId: string
   try {

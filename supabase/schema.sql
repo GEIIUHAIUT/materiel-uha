@@ -189,10 +189,37 @@ for each row execute function public.sync_profile_last_sign_in();
 create or replace function public.protect_primary_admin()
 returns trigger language plpgsql security definer set search_path = public, auth
 as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_is_primary_admin boolean := false;
 begin
-  if old.protected_admin and auth.uid() is distinct from old.id
-    and (new.role is distinct from 'admin' or new.protected_admin is distinct from true) then
-    raise exception 'Le compte administrateur principal ne peut pas être destitué par un autre administrateur.';
+  if actor_id is null then
+    return new;
+  end if;
+
+  if old.protected_admin and (
+    new.role is distinct from old.role
+    or new.protected_admin is distinct from true
+  ) then
+    if actor_id = old.id then
+      raise exception 'Le premier administrateur ne peut pas modifier son propre rôle ni sa protection.';
+    end if;
+    raise exception 'Seul le premier administrateur peut gérer les rôles des autres administrateurs.';
+  end if;
+
+  if actor_id = old.id and new.role is distinct from old.role then
+    raise exception 'Un compte ne peut pas modifier son propre rôle.';
+  end if;
+
+  select exists (
+    select 1 from public.profiles
+    where id = actor_id and role = 'admin' and protected_admin
+  ) into actor_is_primary_admin;
+
+  if new.role is distinct from old.role
+    and (old.role = 'admin' or new.role = 'admin')
+    and not actor_is_primary_admin then
+    raise exception 'Seul le premier administrateur peut modifier le rôle d’un administrateur.';
   end if;
   return new;
 end;
