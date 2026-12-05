@@ -29,8 +29,7 @@ Deno.serve(async (request) => {
   const { data: userData, error: userError } = await userClient.auth.getUser()
   if (userError || !userData.user) return jsonResponse(401, { error: 'Session invalide.' })
 
-  const adminClient = createClient(supabaseUrl, serviceRoleKey)
-  const { data: requester, error: requesterError } = await adminClient
+  const { data: requester, error: requesterError } = await userClient
     .from('profiles')
     .select('role')
     .eq('id', userData.user.id)
@@ -42,6 +41,7 @@ Deno.serve(async (request) => {
   if (requester?.role !== 'admin') {
     return jsonResponse(403, { error: 'Le profil lié à cette session n’a pas le rôle admin dans public.profiles.' })
   }
+  const adminClient = createClient(supabaseUrl, serviceRoleKey)
 
   let userId: string
   try {
