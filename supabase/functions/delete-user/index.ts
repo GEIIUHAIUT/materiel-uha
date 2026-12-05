@@ -54,11 +54,15 @@ Deno.serve(async (request) => {
 
   if (userId === userData.user.id) return jsonResponse(400, { error: 'Vous ne pouvez pas supprimer votre propre compte.' })
 
-  const { data: target } = await adminClient
+  const { data: target, error: targetError } = await userClient
     .from('profiles')
     .select('protected_admin')
     .eq('id', userId)
     .maybeSingle()
+  if (targetError) {
+    console.error('Échec de lecture du compte cible:', targetError)
+    return jsonResponse(500, { error: 'Impossible de vérifier le compte cible. Actualisez la liste et vérifiez les permissions Supabase.' })
+  }
   if (!target) return jsonResponse(404, { error: 'Compte introuvable.' })
   if (target.protected_admin) return jsonResponse(403, { error: 'Le compte administrateur principal est protégé.' })
 
